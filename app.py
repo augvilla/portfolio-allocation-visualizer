@@ -362,14 +362,15 @@ with st.container(border=True):
         cols = st.columns(3)
         for col, rid in zip(cols, chunk):
             with col:
-                gc1, gc2 = st.columns([2.2, 1])
+                gc1, gc2, gc3 = st.columns([2, 1, 0.5])
                 with gc1:
                     st.text_input(f"Ticker {rid}", key=f"ticker_{rid}",
                                   placeholder="TICKER", label_visibility="collapsed")
                 with gc2:
                     st.text_input(f"Qty {rid}", key=f"qty_{rid}",
                                   placeholder="QTY", label_visibility="collapsed")
-                remove_clicked = st.button("×", key=f"remove_{rid}", use_container_width=True)
+                with gc3:
+                    remove_clicked = st.button("×", key=f"remove_{rid}", use_container_width=True)
                 if remove_clicked and len(st.session_state.row_ids) > 1:
                     st.session_state.row_ids.remove(rid)
                     st.rerun()
@@ -520,14 +521,17 @@ if run:
                 series_list.append(s * qty)
 
         if series_list:
-            combined = pd.concat(series_list, axis=1).sort_index().ffill()
-            combined = combined.dropna(how="any")
+            combined = pd.concat(series_list, axis=1).sort_index().ffill().fillna(0)
             total_series = combined.sum(axis=1)
+            # trim the leading stretch before any holding had started trading
+            nonzero = total_series[total_series > 0]
+            if not nonzero.empty:
+                total_series = total_series.loc[nonzero.index[0]:]
         else:
             total_series = pd.Series(dtype=float)
 
     if total_series.empty:
-        st.warning("NOT ENOUGH OVERLAPPING PRICE HISTORY TO BUILD A COMBINED CHART FOR THIS RANGE.")
+        st.warning("NOT ENOUGH PRICE HISTORY TO BUILD A COMBINED CHART FOR THIS RANGE.")
     else:
         fig2 = go.Figure()
         fig2.add_trace(go.Scatter(
@@ -549,8 +553,8 @@ if run:
         st.plotly_chart(fig2, use_container_width=True)
         st.caption(
             "COMBINED VALUE = SUM OF (QUANTITY x CLOSING PRICE) ACROSS ALL HOLDINGS FOR EACH DAY  |  "
-            "THE LINE ONLY STARTS ONCE EVERY HOLDING HAS PRICE HISTORY — IF ANY TICKER IPO'D RECENTLY "
-            "(E.G. THIS YEAR), THE CHART WILL BE SHORTER THAN THE FULL RANGE YOU PICKED"
+            "A TICKER CONTRIBUTES $0 FOR ANY DATE BEFORE IT EXISTED (E.G. A RECENT IPO) RATHER THAN "
+            "BLOCKING THE WHOLE LINE — SO EARLY-RANGE VALUES MAY UNDERSTATE YOUR ACTUAL FULL POSITION"
         )
 
     st.markdown("### HOLDINGS DETAIL")
