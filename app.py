@@ -4,7 +4,7 @@ Enter any number of tickers + quantities (fractional shares supported) and
 get a treemap of dollar-value distribution, priced off live quotes.
 """
 
-from datetime import datetime
+from datetime import datetime, date, timedelta
 
 import pandas as pd
 import streamlit as st
@@ -76,12 +76,24 @@ st.markdown("""
         border-radius: 0px !important;
         font-family: 'IBM Plex Mono', monospace !important;
         font-weight: 600;
+        font-size: 0.85rem;
+        padding: 6px 8px;
         caret-color: #FF8C00;
     }
     .stTextInput input:focus {
         box-shadow: 0 0 0 1px #FF8C00 !important;
         border: 1px solid #FFB84D !important;
     }
+
+    .stDateInput input {
+        background-color: #000000 !important;
+        color: #FF8C00 !important;
+        border: 1px solid #FF8C00 !important;
+        border-radius: 0px !important;
+        font-family: 'IBM Plex Mono', monospace !important;
+        font-weight: 600;
+    }
+    div[data-baseweb="calendar"] { background-color: #000000 !important; }
 
     .stButton button {
         background-color: #000000;
@@ -312,6 +324,18 @@ def normalize_ticker(raw: str) -> str:
     return crypto_aliases.get(t, t)
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_history_series(ticker: str, start, end) -> pd.Series:
+    df = yf.download(ticker, start=start, end=end + timedelta(days=1),
+                      progress=False, auto_adjust=True)
+    if df.empty:
+        return pd.Series(dtype=float)
+    close = df["Close"]
+    if isinstance(close, pd.DataFrame):
+        close = close.iloc[:, 0]
+    return close
+
+
 
 
 # ---------------------------------------------------------------- Header
@@ -326,26 +350,29 @@ if "row_ids" not in st.session_state:
     st.session_state["ticker_0"] = "SPY"
     st.session_state["qty_0"] = "5"
 
+default_start = date(date.today().year, 1, 1)  # YTD
+default_end = date.today()
+
 with st.container(border=True):
     st.markdown('<div class="term-label">HOLDINGS</div>', unsafe_allow_html=True)
 
-    hc1, hc2, hc3 = st.columns([2, 1, 0.3])
-    hc1.markdown('<div class="term-label">TICKER</div>', unsafe_allow_html=True)
-    hc2.markdown('<div class="term-label">QUANTITY</div>', unsafe_allow_html=True)
-
-    for rid in list(st.session_state.row_ids):
-        rc1, rc2, rc3 = st.columns([2, 1, 0.3])
-        with rc1:
-            st.text_input(f"Ticker {rid}", key=f"ticker_{rid}",
-                          placeholder="TICKER", label_visibility="collapsed")
-        with rc2:
-            st.text_input(f"Quantity {rid}", key=f"qty_{rid}",
-                          placeholder="QUANTITY", label_visibility="collapsed")
-        with rc3:
-            remove_clicked = st.button("×", key=f"remove_{rid}", use_container_width=True)
-        if remove_clicked and len(st.session_state.row_ids) > 1:
-            st.session_state.row_ids.remove(rid)
-            st.rerun()
+    row_ids = list(st.session_state.row_ids)
+    for chunk_start in range(0, len(row_ids), 3):
+        chunk = row_ids[chunk_start:chunk_start + 3]
+        cols = st.columns(3)
+        for col, rid in zip(cols, chunk):
+            with col:
+                gc1, gc2 = st.columns([2.2, 1])
+                with gc1:
+                    st.text_input(f"Ticker {rid}", key=f"ticker_{rid}",
+                                  placeholder="TICKER", label_visibility="collapsed")
+                with gc2:
+                    st.text_input(f"Qty {rid}", key=f"qty_{rid}",
+                                  placeholder="QTY", label_visibility="collapsed")
+                remove_clicked = st.button("×", key=f"remove_{rid}", use_container_width=True)
+                if remove_clicked and len(st.session_state.row_ids) > 1:
+                    st.session_state.row_ids.remove(rid)
+                    st.rerun()
 
     if st.button("+ ADD HOLDING", use_container_width=True):
         new_id = st.session_state.next_id
@@ -354,6 +381,15 @@ with st.container(border=True):
         st.session_state[f"ticker_{new_id}"] = ""
         st.session_state[f"qty_{new_id}"] = ""
         st.rerun()
+
+    st.markdown('<div class="term-label" style="margin-top:8px;">CHART DATE RANGE</div>', unsafe_allow_html=True)
+    dc1, dc2 = st.columns(2)
+    with dc1:
+        chart_start = st.date_input("Start date", value=default_start,
+                                     max_value=default_end, label_visibility="collapsed")
+    with dc2:
+        chart_end = st.date_input("End date", value=default_end,
+                                   max_value=default_end, label_visibility="collapsed")
 
     run = st.button("ANALYZE", type="primary", use_container_width=True)
     st.caption("SUPPORTS ANY NUMBER OF DECIMAL PLACES (E.G. 0.00034521 BTC)  |  CRYPTO SHORTHAND BTC / ETH / SOL ETC. AUTO-CONVERTED")
@@ -472,6 +508,50 @@ if run:
         "GRAY ≈ FLAT  |  GREEN SCALES TO DEEP EVERGREEN AT +15% CHANGE  |  "
         "RED SCALES TO DEEP RED AT -10% CHANGE"
     )
+
+    st.markdown(f"### PORTFOLIO VALUE — {chart_start} TO {chart_end}")
+    with st.spinner("BUILDING COMBINED VALUE CHART..."):
+        series_list = []
+        for r in rows:
+            ticker = normalize_ticker(r["TICKER"])
+            qty = r["QUANTITY"]
+            s = fetch_history_series(ticker, chart_start, chart_end)
+            if not s.empty:
+                series_list.append(s * qty)
+
+        if series_list:
+            combined = pd.concat(series_list, axis=1).sort_index().ffill()
+            combined = combined.dropna(how="any")
+            total_series = combined.sum(axis=1)
+        else:
+            total_series = pd.Series(dtype=float)
+
+    if total_series.empty:
+        st.warning("NOT ENOUGH OVERLAPPING PRICE HISTORY TO BUILD A COMBINED CHART FOR THIS RANGE.")
+    else:
+        fig2 = go.Figure()
+        fig2.add_trace(go.Scatter(
+            x=total_series.index, y=total_series.values, name="Portfolio Value", mode="lines",
+            line=dict(color="#FF1E1E", width=2.4)
+        ))
+        fig2.update_layout(
+            xaxis=dict(title="DATE", color="#FF8C00", gridcolor="#2a2a2a",
+                       griddash="dot", showline=True, linecolor="#FF8C00"),
+            yaxis=dict(title="TOTAL VALUE ($)", color="#FF8C00", gridcolor="#2a2a2a",
+                       griddash="dot", showline=True, linecolor="#FF8C00"),
+            showlegend=False,
+            hovermode="x unified",
+            height=450,
+            paper_bgcolor="#000000",
+            plot_bgcolor="#000000",
+            font=dict(family="IBM Plex Mono", color="#FF8C00"),
+        )
+        st.plotly_chart(fig2, use_container_width=True)
+        st.caption(
+            "COMBINED VALUE = SUM OF (QUANTITY x CLOSING PRICE) ACROSS ALL HOLDINGS FOR EACH DAY  |  "
+            "THE LINE ONLY STARTS ONCE EVERY HOLDING HAS PRICE HISTORY — IF ANY TICKER IPO'D RECENTLY "
+            "(E.G. THIS YEAR), THE CHART WILL BE SHORTER THAN THE FULL RANGE YOU PICKED"
+        )
 
     st.markdown("### HOLDINGS DETAIL")
     display_df = df.copy()
