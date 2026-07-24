@@ -1,7 +1,7 @@
 """
 Portfolio Allocation Visualizer — Streamlit web app (terminal edition)
 Enter any number of tickers + quantities (fractional shares supported) and
-get a pie chart of dollar-value distribution, priced off live quotes.
+get a treemap of dollar-value distribution, priced off live quotes.
 """
 
 from datetime import datetime
@@ -248,7 +248,7 @@ def normalize_ticker(raw: str) -> str:
 # ---------------------------------------------------------------- Header
 st.markdown('<div class="term-title">PORTFOLIO ALLOCATION VISUALIZER</div>', unsafe_allow_html=True)
 st.markdown('<div class="term-subtitle">CREATED BY AUGUSTINE VILLALOBOS</div>', unsafe_allow_html=True)
-st.caption("UNLIMITED TICKERS  |  FRACTIONAL SHARES  |  DOLLAR-VALUE PIE CHART  |  LIVE PRICING VIA YAHOO FINANCE")
+st.caption("UNLIMITED TICKERS  |  FRACTIONAL SHARES  |  DOLLAR-VALUE TREEMAP  |  LIVE PRICING VIA YAHOO FINANCE")
 
 # ---------------------------------------------------------------- Top command bar
 if "row_ids" not in st.session_state:
@@ -353,23 +353,26 @@ if run:
         unsafe_allow_html=True,
     )
 
-    fig = go.Figure(data=[go.Pie(
+    fig = go.Figure(go.Treemap(
         labels=df["Ticker"],
+        parents=[""] * len(df),
         values=df["Value"],
-        hole=0.45,
-        marker=dict(colors=PIE_COLORS[: len(df)], line=dict(color="#000000", width=2)),
-        textinfo="label+percent",
-        textfont=dict(family="IBM Plex Mono", color="#000000", size=13),
-        hovertemplate="%{label}<br>$%{value:,.2f}<br>%{percent}<extra></extra>",
-    )])
+        marker=dict(
+            colors=PIE_COLORS[: len(df)],
+            line=dict(color="#000000", width=2),
+            pad=dict(t=4, l=4, r=4, b=4),
+        ),
+        texttemplate="<b>%{label}</b><br>%{percentRoot}",
+        textfont=dict(family="IBM Plex Mono", color="#000000", size=15),
+        hovertemplate="%{label}<br>$%{value:,.2f}<br>%{percentRoot}<extra></extra>",
+        pathbar=dict(visible=False),
+    ))
     fig.update_layout(
-        height=550,
+        height=600,
         paper_bgcolor="#000000",
         plot_bgcolor="#000000",
         font=dict(family="IBM Plex Mono", color="#FF8C00"),
-        showlegend=True,
-        legend=dict(font=dict(color="#FF8C00", family="IBM Plex Mono")),
-        margin=dict(l=20, r=20, t=20, b=20),
+        margin=dict(l=4, r=4, t=4, b=4),
     )
     st.plotly_chart(fig, use_container_width=True)
 
