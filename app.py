@@ -69,7 +69,7 @@ st.markdown("""
         margin-bottom: 2px;
     }
 
-    .stTextInput input, .stNumberInput input {
+    .stTextInput input {
         background-color: #000000 !important;
         color: #FF8C00 !important;
         border: 1px solid #FF8C00 !important;
@@ -78,7 +78,7 @@ st.markdown("""
         font-weight: 600;
         caret-color: #FF8C00;
     }
-    .stTextInput input:focus, .stNumberInput input:focus {
+    .stTextInput input:focus {
         box-shadow: 0 0 0 1px #FF8C00 !important;
         border: 1px solid #FFB84D !important;
     }
@@ -251,50 +251,77 @@ st.markdown('<div class="term-subtitle">CREATED BY AUGUSTINE VILLALOBOS</div>', 
 st.caption("UNLIMITED TICKERS  |  FRACTIONAL SHARES  |  DOLLAR-VALUE PIE CHART  |  LIVE PRICING VIA YAHOO FINANCE")
 
 # ---------------------------------------------------------------- Top command bar
-DEFAULT_ROWS = pd.DataFrame([
-    {"TICKER": "AAPL", "QUANTITY": 5.0},
-    {"TICKER": "MSFT", "QUANTITY": 3.5},
-    {"TICKER": "SPY", "QUANTITY": 2.0},
-])
-
-if "holdings_editor" not in st.session_state:
-    st.session_state["holdings_editor"] = DEFAULT_ROWS
+if "row_ids" not in st.session_state:
+    st.session_state.row_ids = [0]
+    st.session_state.next_id = 1
+    st.session_state["ticker_0"] = "SPY"
+    st.session_state["qty_0"] = "5"
 
 with st.container(border=True):
-    st.markdown('<div class="term-label">HOLDINGS — ADD OR REMOVE ROWS FREELY</div>', unsafe_allow_html=True)
-    edited = st.data_editor(
-        st.session_state["holdings_editor"],
-        num_rows="dynamic",
-        use_container_width=True,
-        column_config={
-            "TICKER": st.column_config.TextColumn("TICKER", required=True),
-            "QUANTITY": st.column_config.NumberColumn("QUANTITY", min_value=0.0, step=0.01, format="%.4f", required=True),
-        },
-        hide_index=True,
-        key="holdings_editor_widget",
-    )
-    st.session_state["holdings_editor"] = edited
+    st.markdown('<div class="term-label">HOLDINGS</div>', unsafe_allow_html=True)
+
+    hc1, hc2, hc3 = st.columns([2, 1, 0.3])
+    hc1.markdown('<div class="term-label">TICKER</div>', unsafe_allow_html=True)
+    hc2.markdown('<div class="term-label">QUANTITY</div>', unsafe_allow_html=True)
+
+    for rid in list(st.session_state.row_ids):
+        rc1, rc2, rc3 = st.columns([2, 1, 0.3])
+        with rc1:
+            st.text_input(f"Ticker {rid}", key=f"ticker_{rid}",
+                          placeholder="TICKER", label_visibility="collapsed")
+        with rc2:
+            st.text_input(f"Quantity {rid}", key=f"qty_{rid}",
+                          placeholder="QUANTITY", label_visibility="collapsed")
+        with rc3:
+            remove_clicked = st.button("×", key=f"remove_{rid}", use_container_width=True)
+        if remove_clicked and len(st.session_state.row_ids) > 1:
+            st.session_state.row_ids.remove(rid)
+            st.rerun()
+
+    if st.button("+ ADD HOLDING", use_container_width=True):
+        new_id = st.session_state.next_id
+        st.session_state.next_id += 1
+        st.session_state.row_ids.append(new_id)
+        st.session_state[f"ticker_{new_id}"] = ""
+        st.session_state[f"qty_{new_id}"] = ""
+        st.rerun()
 
     run = st.button("ANALYZE", type="primary", use_container_width=True)
-    st.caption("SUPPORTS FRACTIONAL SHARES  |  CRYPTO SHORTHAND BTC / ETH / SOL ETC. AUTO-CONVERTED")
+    st.caption("SUPPORTS ANY NUMBER OF DECIMAL PLACES (E.G. 0.00034521 BTC)  |  CRYPTO SHORTHAND BTC / ETH / SOL ETC. AUTO-CONVERTED")
 
 st.write("")
 
 # ---------------------------------------------------------------- Main logic
 if run:
-    rows = edited.dropna(subset=["TICKER"])
-    rows = rows[rows["TICKER"].astype(str).str.strip() != ""]
+    rows = []
+    bad_qty = []
+    for rid in st.session_state.row_ids:
+        raw_ticker = st.session_state.get(f"ticker_{rid}", "").strip()
+        raw_qty = st.session_state.get(f"qty_{rid}", "").strip()
+        if not raw_ticker or not raw_qty:
+            continue
+        try:
+            qty = float(raw_qty)
+        except ValueError:
+            bad_qty.append(raw_ticker)
+            continue
+        if qty <= 0:
+            continue
+        rows.append({"TICKER": raw_ticker, "QUANTITY": qty})
 
-    if rows.empty:
+    for t in bad_qty:
+        st.warning(f"QUANTITY FOR '{t}' ISN'T A VALID NUMBER — SKIPPED.")
+
+    if not rows:
         st.error("ADD AT LEAST ONE TICKER AND QUANTITY.")
         st.stop()
 
     results = []
     errors = []
     with st.spinner("FETCHING LIVE PRICES..."):
-        for _, r in rows.iterrows():
-            raw_ticker = str(r["TICKER"])
-            qty = float(r["QUANTITY"]) if pd.notna(r["QUANTITY"]) else 0.0
+        for r in rows:
+            raw_ticker = r["TICKER"]
+            qty = r["QUANTITY"]
             ticker = normalize_ticker(raw_ticker)
             if qty <= 0:
                 continue
