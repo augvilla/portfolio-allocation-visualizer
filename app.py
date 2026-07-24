@@ -160,6 +160,28 @@ st.markdown("""
         font-family: 'IBM Plex Mono', monospace;
     }
     .stat-value.accent { color: #FF8C00 !important; }
+
+    .pillar-label-row {
+        color: #7A5A2E !important;
+        font-size: 0.62rem;
+        letter-spacing: 1.5px;
+        text-transform: uppercase;
+        margin: 4px 0 6px 0;
+    }
+    .pillar-row {
+        display: flex;
+        gap: 26px;
+        flex-wrap: wrap;
+        margin-bottom: 20px;
+    }
+    .pillar-block { display: flex; align-items: baseline; gap: 6px; }
+    .pillar-name {
+        color: #7A5A2E !important;
+        font-size: 0.68rem;
+        letter-spacing: 0.8px;
+        text-transform: uppercase;
+    }
+    .pillar-score { color: #FF8C00 !important; font-size: 0.92rem; font-weight: 700; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -214,7 +236,7 @@ if not st.session_state.authenticated:
 
 # ---------------------------------------------------------------- helpers
 
-GRAY = (74, 74, 74)          # flat / ~0%
+GRAY = (150, 150, 150)       # flat / ~0%
 GREEN_LIME = (144, 238, 144)  # ~1% up
 GREEN_DEEP = (11, 102, 35)    # 15%+ up
 RED_PINK = (247, 198, 199)    # ~1% down
@@ -403,21 +425,37 @@ if run:
         unsafe_allow_html=True,
     )
 
+    top5 = df.head(5)
+    top5_items = "".join(
+        f'<div class="pillar-block"><span class="pillar-name">{t} ({w:.1f}% wt)</span>'
+        f'<span class="pillar-score">{c:+.2f}%</span></div>'
+        for t, w, c in zip(top5["Ticker"], top5["Weight %"], top5["Change %"])
+    )
+    st.markdown(
+        f'<div class="pillar-label-row">Top Holdings — Ticker (Weight) / Today\'s Change</div>'
+        f'<div class="pillar-row">{top5_items}</div>',
+        unsafe_allow_html=True,
+    )
+
     box_colors = [change_to_color(v) for v in df["Change %"]]
+    box_text = [
+        f"<b>{t}</b><br>{w:.1f}% wt<br>chg {c:+.2f}%"
+        for t, w, c in zip(df["Ticker"], df["Weight %"], df["Change %"])
+    ]
 
     fig = go.Figure(go.Treemap(
         labels=df["Ticker"],
         parents=[""] * len(df),
         values=df["Value"],
-        customdata=df["Change %"],
+        text=box_text,
+        textinfo="text",
         marker=dict(
             colors=box_colors,
             line=dict(color="#000000", width=2),
             pad=dict(t=4, l=4, r=4, b=4),
         ),
-        texttemplate="<b>%{label}</b><br>%{percentRoot}<br>%{customdata:+.2f}%",
         textfont=dict(family="IBM Plex Mono", color="#000000", size=14),
-        hovertemplate="%{label}<br>$%{value:,.2f}<br>%{percentRoot}<br>%{customdata:+.2f}% today<extra></extra>",
+        hovertemplate="%{label}<br>$%{value:,.2f}<extra></extra>",
         pathbar=dict(visible=False),
     ))
     fig.update_layout(
@@ -431,8 +469,8 @@ if run:
     st.caption(
         "BOX COLOR = TODAY'S PRICE CHANGE (LIVE WHILE MARKETS ARE OPEN, "
         "OTHERWISE LAST CLOSE VS. THE PRIOR CLOSE)  |  "
-        "GRAY ≈ FLAT  |  GREEN SCALES TO DEEP EVERGREEN AT +15%  |  "
-        "RED SCALES TO DEEP RED AT -10%"
+        "GRAY ≈ FLAT  |  GREEN SCALES TO DEEP EVERGREEN AT +15% CHANGE  |  "
+        "RED SCALES TO DEEP RED AT -10% CHANGE"
     )
 
     st.markdown("### HOLDINGS DETAIL")
