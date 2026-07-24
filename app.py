@@ -1,0 +1,360 @@
+"""
+Portfolio Allocation Visualizer — Streamlit web app (terminal edition)
+Enter any number of tickers + quantities (fractional shares supported) and
+get a pie chart of dollar-value distribution, priced off live quotes.
+"""
+
+from datetime import datetime
+
+import pandas as pd
+import streamlit as st
+import yfinance as yf
+import plotly.graph_objects as go
+
+st.set_page_config(page_title="Portfolio Allocation Visualizer", layout="wide", initial_sidebar_state="collapsed")
+
+# ---------------------------------------------------------------------------
+# Terminal styling — jet black, amber/orange monospace, no rounded corners.
+# (identical system to the other Villalobos terminal apps)
+# ---------------------------------------------------------------------------
+st.markdown("""
+<style>
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap');
+
+    html, body, [class*="css"]  {
+        font-family: 'IBM Plex Mono', 'Consolas', monospace !important;
+    }
+
+    .stApp {
+        background-color: #000000;
+        color: #FF8C00;
+    }
+    section[data-testid="stSidebar"] { display: none; }
+    header[data-testid="stHeader"] { background-color: #000000; }
+    div.block-container { padding-top: 1.2rem; max-width: 1400px; }
+
+    h1, h2, h3, h4, h5, h6 { color: #FF8C00 !important; letter-spacing: 0.5px; }
+    p, span, label, .stMarkdown, .stCaption { color: #FFB84D !important; }
+
+    .term-subtitle {
+        color: #7A5A2E !important;
+        font-size: 0.78rem;
+        letter-spacing: 1px;
+        margin-top: -6px;
+        margin-bottom: 10px;
+    }
+
+    .term-title {
+        color: #FF8C00 !important;
+        font-family: 'IBM Plex Mono', monospace;
+        font-weight: 700;
+        font-size: 2.4rem;
+        letter-spacing: 0.5px;
+        margin-top: 0.6em;
+        margin-bottom: 6px;
+    }
+
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        border: 1px solid #FF8C00 !important;
+        border-radius: 0px !important;
+        background-color: #050505 !important;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"] > div { border-radius: 0px !important; }
+
+    .term-label {
+        color: #FF8C00 !important;
+        font-size: 0.7rem;
+        letter-spacing: 1.5px;
+        text-transform: uppercase;
+        margin-bottom: 2px;
+    }
+
+    .stTextInput input, .stNumberInput input {
+        background-color: #000000 !important;
+        color: #FF8C00 !important;
+        border: 1px solid #FF8C00 !important;
+        border-radius: 0px !important;
+        font-family: 'IBM Plex Mono', monospace !important;
+        font-weight: 600;
+        caret-color: #FF8C00;
+    }
+    .stTextInput input:focus, .stNumberInput input:focus {
+        box-shadow: 0 0 0 1px #FF8C00 !important;
+        border: 1px solid #FFB84D !important;
+    }
+
+    .stButton button {
+        background-color: #000000;
+        color: #FF8C00;
+        border: 1px solid #FF8C00;
+        border-radius: 0px;
+        font-family: 'IBM Plex Mono', monospace;
+        font-weight: 700;
+        letter-spacing: 1px;
+        width: 100%;
+        transition: none;
+    }
+    .stButton button:hover {
+        background-color: #FF8C00;
+        color: #000000;
+        border: 1px solid #FF8C00;
+    }
+
+    div[data-testid="stMetric"] {
+        background-color: #050505;
+        border: 1px solid #FF8C00;
+        padding: 10px 14px;
+    }
+    div[data-testid="stMetricLabel"] {
+        color: #FF8C00 !important;
+        font-size: 0.7rem;
+        letter-spacing: 1.5px;
+        text-transform: uppercase;
+    }
+    div[data-testid="stMetricValue"] {
+        color: #FFFFFF !important;
+        font-family: 'IBM Plex Mono', monospace !important;
+        font-weight: 700;
+    }
+
+    .streamlit-expanderHeader {
+        background-color: #050505 !important;
+        color: #FF8C00 !important;
+        border: 1px solid #FF8C00 !important;
+        border-radius: 0px !important;
+    }
+    div[data-testid="stExpander"] { border: none; }
+
+    div[data-testid="stDataFrame"] { border: 1px solid #FF8C00; }
+    div[data-testid="stDataEditor"] { border: 1px solid #FF8C00; }
+    table { color: #FF8C00 !important; border-color: #FF8C00 !important; }
+    th, td { border-color: #331d00 !important; }
+
+    div[data-testid="stAlert"] {
+        background-color: #050505;
+        color: #FF8C00;
+        border: 1px solid #FF8C00;
+        border-radius: 0px;
+    }
+
+    .stat-row {
+        display: flex;
+        gap: 40px;
+        flex-wrap: wrap;
+        margin: 6px 0 22px 0;
+        padding-bottom: 16px;
+        border-bottom: 1px solid #2a2a2a;
+    }
+    .stat-block { display: flex; flex-direction: column; }
+    .stat-label {
+        color: #7A5A2E !important;
+        font-size: 0.62rem;
+        letter-spacing: 1.5px;
+        text-transform: uppercase;
+        margin-bottom: 3px;
+    }
+    .stat-value {
+        color: #FFFFFF !important;
+        font-size: 1.2rem;
+        font-weight: 700;
+        font-family: 'IBM Plex Mono', monospace;
+    }
+    .stat-value.accent { color: #FF8C00 !important; }
+</style>
+""", unsafe_allow_html=True)
+
+# ---------------------------------------------------------------------------
+# Access control (identical scheme to the other Villalobos terminal apps)
+# ---------------------------------------------------------------------------
+DEFAULT_ALLOWED_USERS = {("augustine", "villalobos"), ("david", "villalobos")}
+
+def get_allowed_users() -> set:
+    try:
+        configured = st.secrets.get("allowed_users", None)
+    except Exception:
+        configured = None
+    if not configured:
+        return DEFAULT_ALLOWED_USERS
+    return {
+        (entry["first_name"].strip().lower(), entry["last_name"].strip().lower())
+        for entry in configured
+    }
+
+
+if "authenticated" not in st.session_state:
+    st.session_state.authenticated = False
+
+
+def render_login():
+    st.markdown("<br>", unsafe_allow_html=True)
+    _, mid, _ = st.columns([1, 1.1, 1])
+    with mid:
+        with st.container(border=True):
+            st.markdown("### RESTRICTED ACCESS")
+            st.caption("ENTER YOUR FIRST AND LAST NAME TO CONTINUE")
+            with st.form("login_form"):
+                first = st.text_input("First name", placeholder="FIRST NAME")
+                last = st.text_input("Last name", placeholder="LAST NAME")
+                submitted = st.form_submit_button("ACCESS TERMINAL", use_container_width=True)
+
+            if submitted:
+                key = (first.strip().lower(), last.strip().lower())
+                if key in get_allowed_users() and first.strip() and last.strip():
+                    st.session_state.authenticated = True
+                    st.rerun()
+                else:
+                    st.error("ACCESS DENIED — NAME NOT RECOGNIZED.")
+
+
+if not st.session_state.authenticated:
+    st.markdown('<div class="term-title">PORTFOLIO ALLOCATION VISUALIZER</div>', unsafe_allow_html=True)
+    st.markdown('<div class="term-subtitle">CREATED BY AUGUSTINE VILLALOBOS</div>', unsafe_allow_html=True)
+    render_login()
+    st.stop()
+
+# ---------------------------------------------------------------- helpers
+
+PIE_COLORS = [
+    "#FF8C00", "#FF1E1E", "#1E90FF", "#FFB84D", "#7A5A2E",
+    "#FFFFFF", "#B8860B", "#FF6B35", "#4A90D9", "#C0392B",
+    "#E8A33D", "#5DADE2", "#D98880", "#AAB7B8", "#F5CBA7",
+]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_price(ticker: str) -> float:
+    t = yf.Ticker(ticker)
+    try:
+        price = t.fast_info.get("lastPrice")
+        if price:
+            return float(price)
+    except Exception:
+        pass
+    hist = t.history(period="5d")["Close"].dropna()
+    if hist.empty:
+        raise ValueError("no price data")
+    return float(hist.iloc[-1])
+
+
+def normalize_ticker(raw: str) -> str:
+    t = raw.strip().upper()
+    crypto_aliases = {
+        "BTC": "BTC-USD", "ETH": "ETH-USD", "SOL": "SOL-USD",
+        "DOGE": "DOGE-USD", "ADA": "ADA-USD", "XRP": "XRP-USD",
+    }
+    return crypto_aliases.get(t, t)
+
+
+# ---------------------------------------------------------------- Header
+st.markdown('<div class="term-title">PORTFOLIO ALLOCATION VISUALIZER</div>', unsafe_allow_html=True)
+st.markdown('<div class="term-subtitle">CREATED BY AUGUSTINE VILLALOBOS</div>', unsafe_allow_html=True)
+st.caption("UNLIMITED TICKERS  |  FRACTIONAL SHARES  |  DOLLAR-VALUE PIE CHART  |  LIVE PRICING VIA YAHOO FINANCE")
+
+# ---------------------------------------------------------------- Top command bar
+DEFAULT_ROWS = pd.DataFrame([
+    {"TICKER": "AAPL", "QUANTITY": 5.0},
+    {"TICKER": "MSFT", "QUANTITY": 3.5},
+    {"TICKER": "SPY", "QUANTITY": 2.0},
+])
+
+if "holdings_editor" not in st.session_state:
+    st.session_state["holdings_editor"] = DEFAULT_ROWS
+
+with st.container(border=True):
+    st.markdown('<div class="term-label">HOLDINGS — ADD OR REMOVE ROWS FREELY</div>', unsafe_allow_html=True)
+    edited = st.data_editor(
+        st.session_state["holdings_editor"],
+        num_rows="dynamic",
+        use_container_width=True,
+        column_config={
+            "TICKER": st.column_config.TextColumn("TICKER", required=True),
+            "QUANTITY": st.column_config.NumberColumn("QUANTITY", min_value=0.0, step=0.01, format="%.4f", required=True),
+        },
+        hide_index=True,
+        key="holdings_editor_widget",
+    )
+    st.session_state["holdings_editor"] = edited
+
+    run = st.button("ANALYZE", type="primary", use_container_width=True)
+    st.caption("SUPPORTS FRACTIONAL SHARES  |  CRYPTO SHORTHAND BTC / ETH / SOL ETC. AUTO-CONVERTED")
+
+st.write("")
+
+# ---------------------------------------------------------------- Main logic
+if run:
+    rows = edited.dropna(subset=["TICKER"])
+    rows = rows[rows["TICKER"].astype(str).str.strip() != ""]
+
+    if rows.empty:
+        st.error("ADD AT LEAST ONE TICKER AND QUANTITY.")
+        st.stop()
+
+    results = []
+    errors = []
+    with st.spinner("FETCHING LIVE PRICES..."):
+        for _, r in rows.iterrows():
+            raw_ticker = str(r["TICKER"])
+            qty = float(r["QUANTITY"]) if pd.notna(r["QUANTITY"]) else 0.0
+            ticker = normalize_ticker(raw_ticker)
+            if qty <= 0:
+                continue
+            try:
+                price = fetch_price(ticker)
+                results.append({"Ticker": ticker, "Quantity": qty, "Price": price, "Value": qty * price})
+            except Exception:
+                errors.append(ticker)
+
+    for e in errors:
+        st.warning(f"NO PRICE DATA FOR '{e}' — SKIPPED.")
+
+    if not results:
+        st.error("NO VALID HOLDINGS TO CHART.")
+        st.stop()
+
+    df = pd.DataFrame(results).sort_values("Value", ascending=False).reset_index(drop=True)
+    total_value = df["Value"].sum()
+    df["Weight %"] = df["Value"] / total_value * 100
+
+    st.markdown(
+        f"""
+<div class="stat-row">
+  <div class="stat-block"><div class="stat-label">Total Value</div><div class="stat-value accent">${total_value:,.2f}</div></div>
+  <div class="stat-block"><div class="stat-label">Holdings</div><div class="stat-value">{len(df)}</div></div>
+  <div class="stat-block"><div class="stat-label">Largest Position</div><div class="stat-value">{df.iloc[0]['Ticker']} ({df.iloc[0]['Weight %']:.1f}%)</div></div>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
+
+    fig = go.Figure(data=[go.Pie(
+        labels=df["Ticker"],
+        values=df["Value"],
+        hole=0.45,
+        marker=dict(colors=PIE_COLORS[: len(df)], line=dict(color="#000000", width=2)),
+        textinfo="label+percent",
+        textfont=dict(family="IBM Plex Mono", color="#000000", size=13),
+        hovertemplate="%{label}<br>$%{value:,.2f}<br>%{percent}<extra></extra>",
+    )])
+    fig.update_layout(
+        height=550,
+        paper_bgcolor="#000000",
+        plot_bgcolor="#000000",
+        font=dict(family="IBM Plex Mono", color="#FF8C00"),
+        showlegend=True,
+        legend=dict(font=dict(color="#FF8C00", family="IBM Plex Mono")),
+        margin=dict(l=20, r=20, t=20, b=20),
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.markdown("### HOLDINGS DETAIL")
+    display_df = df.copy()
+    display_df["Price"] = display_df["Price"].map(lambda v: f"${v:,.2f}")
+    display_df["Value"] = display_df["Value"].map(lambda v: f"${v:,.2f}")
+    display_df["Weight %"] = display_df["Weight %"].map(lambda v: f"{v:.2f}%")
+    display_df["Quantity"] = display_df["Quantity"].map(lambda v: f"{v:.4f}".rstrip("0").rstrip("."))
+    st.dataframe(display_df, use_container_width=True, hide_index=True)
+
+    st.caption(f"LAST RUN: {datetime.now():%Y-%m-%d %H:%M}  |  PRICES ARE LAST-TRADED QUOTES, NOT INTRADAY REAL-TIME")
+
+else:
+    st.info("ENTER TICKERS AND QUANTITIES ABOVE, THEN PRESS ANALYZE.")
