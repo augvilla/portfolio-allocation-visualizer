@@ -214,26 +214,71 @@ if not st.session_state.authenticated:
 
 # ---------------------------------------------------------------- helpers
 
-PIE_COLORS = [
-    "#FF8C00", "#FF1E1E", "#1E90FF", "#FFB84D", "#7A5A2E",
-    "#FFFFFF", "#B8860B", "#FF6B35", "#4A90D9", "#C0392B",
-    "#E8A33D", "#5DADE2", "#D98880", "#AAB7B8", "#F5CBA7",
-]
+GRAY = (74, 74, 74)          # flat / ~0%
+GREEN_LIME = (144, 238, 144)  # ~1% up
+GREEN_DEEP = (11, 102, 35)    # 15%+ up
+RED_PINK = (247, 198, 199)    # ~1% down
+RED_DEEP = (178, 34, 34)      # 10%+ down
+
+NEUTRAL_BAND = 0.05  # % change within this band renders as flat gray
+
+
+def _lerp(c1, c2, t):
+    return tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3))
+
+
+def _rgb_to_hex(rgb):
+    return "#{:02X}{:02X}{:02X}".format(*rgb)
+
+
+def change_to_color(pct) -> str:
+    """Red (down) -> gray (flat) -> green (up) gradient, scaled by magnitude."""
+    if pct is None:
+        return _rgb_to_hex(GRAY)
+    if abs(pct) <= NEUTRAL_BAND:
+        return _rgb_to_hex(GRAY)
+    if pct > 0:
+        if pct <= 1:
+            t = pct / 1.0
+            rgb = _lerp(GRAY, GREEN_LIME, t)
+        else:
+            t = min((pct - 1) / (15 - 1), 1.0)
+            rgb = _lerp(GREEN_LIME, GREEN_DEEP, t)
+    else:
+        mag = abs(pct)
+        if mag <= 1:
+            t = mag / 1.0
+            rgb = _lerp(GRAY, RED_PINK, t)
+        else:
+            t = min((mag - 1) / (10 - 1), 1.0)
+            rgb = _lerp(RED_PINK, RED_DEEP, t)
+    return _rgb_to_hex(rgb)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def fetch_price(ticker: str) -> float:
+def fetch_price_and_change(ticker: str):
+    """Live price + % change vs previous close. When markets are closed,
+    lastPrice holds at the last close, so this naturally reflects that
+    day's close-to-close move rather than something stale."""
     t = yf.Ticker(ticker)
+    price = None
+    prev_close = None
     try:
-        price = t.fast_info.get("lastPrice")
-        if price:
-            return float(price)
+        fi = t.fast_info
+        price = fi.get("lastPrice")
+        prev_close = fi.get("previousClose")
     except Exception:
         pass
-    hist = t.history(period="5d")["Close"].dropna()
-    if hist.empty:
-        raise ValueError("no price data")
-    return float(hist.iloc[-1])
+
+    if not price or not prev_close:
+        hist = t.history(period="5d")["Close"].dropna()
+        if hist.empty:
+            raise ValueError("no price data")
+        price = float(hist.iloc[-1])
+        prev_close = float(hist.iloc[-2]) if len(hist) > 1 else price
+
+    change_pct = ((price - prev_close) / prev_close * 100) if prev_close else 0.0
+    return float(price), float(change_pct)
 
 
 def normalize_ticker(raw: str) -> str:
@@ -243,6 +288,8 @@ def normalize_ticker(raw: str) -> str:
         "DOGE": "DOGE-USD", "ADA": "ADA-USD", "XRP": "XRP-USD",
     }
     return crypto_aliases.get(t, t)
+
+
 
 
 # ---------------------------------------------------------------- Header
@@ -326,8 +373,11 @@ if run:
             if qty <= 0:
                 continue
             try:
-                price = fetch_price(ticker)
-                results.append({"Ticker": ticker, "Quantity": qty, "Price": price, "Value": qty * price})
+                price, change_pct = fetch_price_and_change(ticker)
+                results.append({
+                    "Ticker": ticker, "Quantity": qty, "Price": price,
+                    "Value": qty * price, "Change %": change_pct,
+                })
             except Exception:
                 errors.append(ticker)
 
@@ -353,18 +403,21 @@ if run:
         unsafe_allow_html=True,
     )
 
+    box_colors = [change_to_color(v) for v in df["Change %"]]
+
     fig = go.Figure(go.Treemap(
         labels=df["Ticker"],
         parents=[""] * len(df),
         values=df["Value"],
+        customdata=df["Change %"],
         marker=dict(
-            colors=PIE_COLORS[: len(df)],
+            colors=box_colors,
             line=dict(color="#000000", width=2),
             pad=dict(t=4, l=4, r=4, b=4),
         ),
-        texttemplate="<b>%{label}</b><br>%{percentRoot}",
-        textfont=dict(family="IBM Plex Mono", color="#000000", size=15),
-        hovertemplate="%{label}<br>$%{value:,.2f}<br>%{percentRoot}<extra></extra>",
+        texttemplate="<b>%{label}</b><br>%{percentRoot}<br>%{customdata:+.2f}%",
+        textfont=dict(family="IBM Plex Mono", color="#000000", size=14),
+        hovertemplate="%{label}<br>$%{value:,.2f}<br>%{percentRoot}<br>%{customdata:+.2f}% today<extra></extra>",
         pathbar=dict(visible=False),
     ))
     fig.update_layout(
@@ -375,13 +428,21 @@ if run:
         margin=dict(l=4, r=4, t=4, b=4),
     )
     st.plotly_chart(fig, use_container_width=True)
+    st.caption(
+        "BOX COLOR = TODAY'S PRICE CHANGE (LIVE WHILE MARKETS ARE OPEN, "
+        "OTHERWISE LAST CLOSE VS. THE PRIOR CLOSE)  |  "
+        "GRAY ≈ FLAT  |  GREEN SCALES TO DEEP EVERGREEN AT +15%  |  "
+        "RED SCALES TO DEEP RED AT -10%"
+    )
 
     st.markdown("### HOLDINGS DETAIL")
     display_df = df.copy()
     display_df["Price"] = display_df["Price"].map(lambda v: f"${v:,.2f}")
     display_df["Value"] = display_df["Value"].map(lambda v: f"${v:,.2f}")
     display_df["Weight %"] = display_df["Weight %"].map(lambda v: f"{v:.2f}%")
+    display_df["Change %"] = display_df["Change %"].map(lambda v: f"{v:+.2f}%")
     display_df["Quantity"] = display_df["Quantity"].map(lambda v: f"{v:.4f}".rstrip("0").rstrip("."))
+    display_df = display_df[["Ticker", "Quantity", "Price", "Change %", "Value", "Weight %"]]
     st.dataframe(display_df, use_container_width=True, hide_index=True)
 
     st.caption(f"LAST RUN: {datetime.now():%Y-%m-%d %H:%M}  |  PRICES ARE LAST-TRADED QUOTES, NOT INTRADAY REAL-TIME")
