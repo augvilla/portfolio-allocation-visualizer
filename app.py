@@ -333,6 +333,20 @@ def fetch_history_series(ticker: str, start, end) -> pd.Series:
     close = df["Close"]
     if isinstance(close, pd.DataFrame):
         close = close.iloc[:, 0]
+    close = close.dropna()
+    close = close[close > 0]
+    if close.empty:
+        return close
+
+    # Guard against corrupted single-day ticks in Yahoo's feed (a known data
+    # quality issue) — anything more than 10x above or below this ticker's
+    # own median price over the range is almost certainly bad data, not a
+    # real move, so drop it and carry the last good price forward instead.
+    median = close.median()
+    if median > 0:
+        plausible = (close > median * 0.1) & (close < median * 10)
+        close = close.where(plausible).ffill().bfill()
+
     return close
 
 
@@ -523,6 +537,11 @@ if run:
         if series_list:
             combined = pd.concat(series_list, axis=1).sort_index().ffill().fillna(0)
             total_series = combined.sum(axis=1)
+            # final sanity check: nothing in the combined line should be
+            # wildly larger or smaller than today's known live value
+            if total_value > 0:
+                plausible_total = (total_series > total_value * 0.05) & (total_series < total_value * 20)
+                total_series = total_series.where(plausible_total | (total_series == 0)).ffill().bfill()
             # trim the leading stretch before any holding had started trading
             nonzero = total_series[total_series > 0]
             if not nonzero.empty:
