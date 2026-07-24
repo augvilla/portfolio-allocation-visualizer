@@ -4,7 +4,7 @@ Enter any number of tickers + quantities (fractional shares supported) and
 get a treemap of dollar-value distribution, priced off live quotes.
 """
 
-from datetime import datetime, date, timedelta
+from datetime import datetime
 
 import pandas as pd
 import streamlit as st
@@ -324,34 +324,6 @@ def normalize_ticker(raw: str) -> str:
     return crypto_aliases.get(t, t)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def fetch_history_series(ticker: str, start, end) -> pd.Series:
-    df = yf.download(ticker, start=start, end=end + timedelta(days=1),
-                      progress=False, auto_adjust=True)
-    if df.empty:
-        return pd.Series(dtype=float)
-    close = df["Close"]
-    if isinstance(close, pd.DataFrame):
-        close = close.iloc[:, 0]
-    close = close.dropna()
-    close = close[close > 0]
-    if close.empty:
-        return close
-
-    # Guard against corrupted single-day ticks in Yahoo's feed (a known data
-    # quality issue) — anything more than 10x above or below this ticker's
-    # own median price over the range is almost certainly bad data, not a
-    # real move, so drop it and carry the last good price forward instead.
-    median = close.median()
-    if median > 0:
-        plausible = (close > median * 0.1) & (close < median * 10)
-        close = close.where(plausible).ffill().bfill()
-
-    return close
-
-
-
-
 # ---------------------------------------------------------------- Header
 st.markdown('<div class="term-title">PORTFOLIO ALLOCATION VISUALIZER</div>', unsafe_allow_html=True)
 st.markdown('<div class="term-subtitle">CREATED BY AUGUSTINE VILLALOBOS</div>', unsafe_allow_html=True)
@@ -363,9 +335,6 @@ if "row_ids" not in st.session_state:
     st.session_state.next_id = 1
     st.session_state["ticker_0"] = "SPY"
     st.session_state["qty_0"] = "5"
-
-default_start = date(date.today().year, 1, 1)  # YTD
-default_end = date.today()
 
 with st.container(border=True):
     st.markdown('<div class="term-label">HOLDINGS</div>', unsafe_allow_html=True)
@@ -396,15 +365,6 @@ with st.container(border=True):
         st.session_state[f"ticker_{new_id}"] = ""
         st.session_state[f"qty_{new_id}"] = ""
         st.rerun()
-
-    st.markdown('<div class="term-label" style="margin-top:8px;">CHART DATE RANGE</div>', unsafe_allow_html=True)
-    dc1, dc2 = st.columns(2)
-    with dc1:
-        chart_start = st.date_input("Start date", value=default_start,
-                                     max_value=default_end, label_visibility="collapsed")
-    with dc2:
-        chart_end = st.date_input("End date", value=default_end,
-                                   max_value=default_end, label_visibility="collapsed")
 
     run = st.button("ANALYZE", type="primary", use_container_width=True)
     st.caption("SUPPORTS ANY NUMBER OF DECIMAL PLACES (E.G. 0.00034521 BTC)  |  CRYPTO SHORTHAND BTC / ETH / SOL ETC. AUTO-CONVERTED")
@@ -523,58 +483,6 @@ if run:
         "GRAY ≈ FLAT  |  GREEN SCALES TO DEEP EVERGREEN AT +15% CHANGE  |  "
         "RED SCALES TO DEEP RED AT -10% CHANGE"
     )
-
-    st.markdown(f"### PORTFOLIO VALUE — {chart_start} TO {chart_end}")
-    with st.spinner("BUILDING COMBINED VALUE CHART..."):
-        series_list = []
-        for r in rows:
-            ticker = normalize_ticker(r["TICKER"])
-            qty = r["QUANTITY"]
-            s = fetch_history_series(ticker, chart_start, chart_end)
-            if not s.empty:
-                series_list.append(s * qty)
-
-        if series_list:
-            combined = pd.concat(series_list, axis=1).sort_index().ffill().fillna(0)
-            total_series = combined.sum(axis=1)
-            # final sanity check: nothing in the combined line should be
-            # wildly larger or smaller than today's known live value
-            if total_value > 0:
-                plausible_total = (total_series > total_value * 0.05) & (total_series < total_value * 20)
-                total_series = total_series.where(plausible_total | (total_series == 0)).ffill().bfill()
-            # trim the leading stretch before any holding had started trading
-            nonzero = total_series[total_series > 0]
-            if not nonzero.empty:
-                total_series = total_series.loc[nonzero.index[0]:]
-        else:
-            total_series = pd.Series(dtype=float)
-
-    if total_series.empty:
-        st.warning("NOT ENOUGH PRICE HISTORY TO BUILD A COMBINED CHART FOR THIS RANGE.")
-    else:
-        fig2 = go.Figure()
-        fig2.add_trace(go.Scatter(
-            x=total_series.index, y=total_series.values, name="Portfolio Value", mode="lines",
-            line=dict(color="#FF1E1E", width=2.4)
-        ))
-        fig2.update_layout(
-            xaxis=dict(title="DATE", color="#FF8C00", gridcolor="#2a2a2a",
-                       griddash="dot", showline=True, linecolor="#FF8C00"),
-            yaxis=dict(title="TOTAL VALUE ($)", color="#FF8C00", gridcolor="#2a2a2a",
-                       griddash="dot", showline=True, linecolor="#FF8C00"),
-            showlegend=False,
-            hovermode="x unified",
-            height=450,
-            paper_bgcolor="#000000",
-            plot_bgcolor="#000000",
-            font=dict(family="IBM Plex Mono", color="#FF8C00"),
-        )
-        st.plotly_chart(fig2, use_container_width=True)
-        st.caption(
-            "COMBINED VALUE = SUM OF (QUANTITY x CLOSING PRICE) ACROSS ALL HOLDINGS FOR EACH DAY  |  "
-            "A TICKER CONTRIBUTES $0 FOR ANY DATE BEFORE IT EXISTED (E.G. A RECENT IPO) RATHER THAN "
-            "BLOCKING THE WHOLE LINE — SO EARLY-RANGE VALUES MAY UNDERSTATE YOUR ACTUAL FULL POSITION"
-        )
 
     st.markdown("### HOLDINGS DETAIL")
     display_df = df.copy()
